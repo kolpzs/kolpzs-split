@@ -306,6 +306,7 @@ def build_sources(cfg: dict, wifi: str) -> list[Source]:
     excl = set(cfg["exclude"].get("interfaces", []))
     netns_cfg = cfg["netns"]
     registry = load_vpn_registry(cfg)
+    layout = netbird_layout(cfg)
     main_routes = ipj("route", "show", "table", "main")
     sources: list[Source] = []
 
@@ -322,7 +323,9 @@ def build_sources(cfg: dict, wifi: str) -> list[Source]:
             via = netns_cfg.get("via", "10.200.0.2")
             if not link_exists(host_if):
                 continue
-            s = Source(svc["name"], host_if, prio, "netns", ns=ns, via=via)
+            net = layout.get(host_if, "")
+            sname, sprio = _netbird_meta(registry, net) if net else (svc["name"], prio)
+            s = Source(sname, host_if, sprio, "netns", ns=ns, via=via)
             import ipaddress
             ns_subnet = str(ipaddress.ip_interface(
                 netns_cfg.get("host_ip", "10.200.0.1/30")).network)
@@ -356,7 +359,12 @@ def build_sources(cfg: dict, wifi: str) -> list[Source]:
         for dev in ifaces:
             if not dev or not link_exists(dev):
                 continue
-            s = Source(svc["name"], dev, prio, typ)
+            sname, sprio = svc["name"], prio
+            if typ == "netbird":
+                net = layout.get(dev, "")
+                if net:
+                    sname, sprio = _netbird_meta(registry, net)
+            s = Source(sname, dev, sprio, typ)
             rr = route_prefixes(dev, main_routes)
             if typ == "netbird":
                 rr += route_prefixes(dev, table_routes("netbird"))
@@ -862,6 +870,38 @@ def wg_peer_ages(iface: str) -> list[dict]:
     return res
 
 
+def _netbird_network(nb: dict | None) -> str:
+    """Descobre qual rede o daemon está: 'pessoal' ou 'h2o' (pelo management URL)."""
+    if not nb:
+        return ""
+    url = str((nb.get("management") or {}).get("url") or "").lower()
+    if "kolpzs" in url:
+        return "pessoal"
+    if "h2o" in url:
+        return "h2o"
+    return ""
+
+
+def netbird_layout(cfg: dict) -> dict:
+    """Mapeia interface -> rede real: {'wt0': 'pessoal'|'h2o', 'nbh2o0': ...}."""
+    layout = {"wt0": _netbird_network(netbird_json())}
+    ns = cfg["netns"].get("name", "nbh2o")
+    if ns in out(["ip", "netns", "list"]).split():
+        layout["nbh2o0"] = _netbird_network(
+            netbird_json(ns=ns, sock="unix:///run/vpn-split/netbird-h2o.sock"))
+    else:
+        layout["nbh2o0"] = ""
+    return layout
+
+
+def _netbird_meta(registry: list[dict], network: str) -> tuple[str, int]:
+    """Nome/prioridade do serviço NetBird pelo nome da rede (ex.: 'h2o')."""
+    for s in registry:
+        if s["name"] == f"netbird-{network}":
+            return s["name"], int(s.get("priority", 50))
+    return f"netbird-{network}", 50
+
+
 def live_status(cfg: dict) -> dict:
     """Estado 'vivo' das conexões: serviços + peers (para a tela em tempo real)."""
     registry = load_vpn_registry(cfg)
@@ -900,9 +940,17 @@ def live_status(cfg: dict) -> dict:
                  "self_ip": "", "fqdn": "", "peers": []}
         if typ == "netbird":
             entry.update(nb_entry(host_nb))
+            net = _netbird_network(host_nb)
+            if net:
+                entry["name"] = f"netbird-{net}"
+                entry["label"] = f"NetBird {net}"
         elif typ == "netbird-netns":
             entry.update(nb_entry(netns_nb))
             entry["detail"] = f"netns {ns}"
+            net = _netbird_network(netns_nb)
+            if net:
+                entry["name"] = f"netbird-{net}"
+                entry["label"] = f"NetBird {net}"
         elif typ == "wireguard":
             iface = svc.get("iface") or "wg_casa"
             up = link_exists(iface)
