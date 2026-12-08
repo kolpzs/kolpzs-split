@@ -933,25 +933,39 @@ def live_status(cfg: dict) -> dict:
         return e
 
     services = []
+    # NetBird: agrupa por rede real (dedup). Evita "H2O" duplicado quando host e
+    # netns acabam na mesma rede.
+    host_net = _netbird_network(host_nb)
+    netns_net = _netbird_network(netns_nb)
+    net_daemons: dict[str, dict] = {}
+    if host_net:
+        net_daemons.setdefault(host_net, host_nb)
+    if netns_net:
+        net_daemons.setdefault(netns_net, netns_nb)
+    duplicate = bool(host_net and host_net == netns_net)
+
     for svc in registry:
         typ = svc.get("type")
+        if typ in ("netbird", "netbird-netns"):
+            net = svc["name"].split("netbird-", 1)[-1] or "pessoal"
+            entry = {"name": f"netbird-{net}", "label": f"NetBird {net}",
+                     "type": "netbird", "connected": False, "detail": "",
+                     "self_ip": "", "fqdn": "", "peers": [], "note": ""}
+            nb = net_daemons.get(net)
+            if nb:
+                entry.update(nb_entry(nb))
+                entry["detail"] = "host" if nb is host_nb else f"netns {ns}"
+            else:
+                entry["detail"] = "não conectado"
+            if duplicate and net == host_net:
+                entry["note"] = "host e netns na MESMA rede — o outro perfil está desligado"
+            services.append(entry)
+            continue
+
         entry = {"name": svc["name"], "label": svc.get("label") or svc["name"],
                  "type": typ, "connected": False, "detail": "",
                  "self_ip": "", "fqdn": "", "peers": []}
-        if typ == "netbird":
-            entry.update(nb_entry(host_nb))
-            net = _netbird_network(host_nb)
-            if net:
-                entry["name"] = f"netbird-{net}"
-                entry["label"] = f"NetBird {net}"
-        elif typ == "netbird-netns":
-            entry.update(nb_entry(netns_nb))
-            entry["detail"] = f"netns {ns}"
-            net = _netbird_network(netns_nb)
-            if net:
-                entry["name"] = f"netbird-{net}"
-                entry["label"] = f"NetBird {net}"
-        elif typ == "wireguard":
+        if typ == "wireguard":
             iface = svc.get("iface") or "wg_casa"
             up = link_exists(iface)
             entry["connected"] = up

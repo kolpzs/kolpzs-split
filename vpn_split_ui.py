@@ -628,6 +628,7 @@ HTML = r"""<!doctype html>
             '<div class="row"><strong>' + esc(s.label) + '</strong>' +
             '<span class="dot ' + cls + '"></span></div>' +
             '<div class="muted">' + esc(s.self_ip || s.fqdn || s.detail || s.type) + '</div>' +
+            (s.note ? '<div class="note">' + esc(s.note) + '</div>' : '') +
             peers + '</div>';
         }).join('') || '<div class="muted">carregando…</div>';
       } catch (e) {
