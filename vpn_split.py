@@ -47,21 +47,25 @@ def log(msg: str, level: str = "INFO") -> None:
 
 
 def run(cmd: list[str], *, ns: str | None = None, stdin: str | None = None,
-        check: bool = False) -> subprocess.CompletedProcess:
+        check: bool = False, timeout: float = 30.0) -> subprocess.CompletedProcess:
     if ns:
         cmd = ["ip", "netns", "exec", ns, *cmd]
-    p = subprocess.run(cmd, text=True, capture_output=True, input=stdin)
+    try:
+        p = subprocess.run(cmd, text=True, capture_output=True,
+                           input=stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p = subprocess.CompletedProcess(cmd, 124, "", "timeout")
     if check and p.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd)} -> {p.stderr.strip()}")
     return p
 
 
-def ok(cmd: list[str], *, ns: str | None = None) -> bool:
-    return run(cmd, ns=ns).returncode == 0
+def ok(cmd: list[str], *, ns: str | None = None, timeout: float = 30.0) -> bool:
+    return run(cmd, ns=ns, timeout=timeout).returncode == 0
 
 
-def out(cmd: list[str], *, ns: str | None = None) -> str:
-    return run(cmd, ns=ns).stdout
+def out(cmd: list[str], *, ns: str | None = None, timeout: float = 30.0) -> str:
+    return run(cmd, ns=ns, timeout=timeout).stdout
 
 
 def ipj(*args: str, ns: str | None = None) -> list[dict]:
@@ -301,6 +305,14 @@ def control_vpn(svc: dict, up: bool, pw: str | None = None,
     return run(["systemctl", "start" if up else "stop", ctl])
 
 
+NETNS_H2O_SOCK = "/run/vpn-split/netbird-h2o.sock"
+
+
+def netns_netbird_running() -> bool:
+    """True se o daemon NetBird do netns (H2O) está de pé (socket existe)."""
+    return Path(NETNS_H2O_SOCK).exists()
+
+
 def build_sources(cfg: dict, wifi: str) -> list[Source]:
     gen = cfg["general"]
     excl = set(cfg["exclude"].get("interfaces", []))
@@ -323,6 +335,8 @@ def build_sources(cfg: dict, wifi: str) -> list[Source]:
             via = netns_cfg.get("via", "10.200.0.2")
             if not link_exists(host_if):
                 continue
+            if not netns_netbird_running():
+                continue  # daemon do netns parado: não consulta o CLI (evita travar)
             net = layout.get(host_if, "")
             sname, sprio = _netbird_meta(registry, net) if net else (svc["name"], prio)
             s = Source(sname, host_if, sprio, "netns", ns=ns, via=via)
@@ -848,7 +862,7 @@ def netbird_json(ns: str | None = None, sock: str | None = None) -> dict | None:
     if sock:
         cmd += ["--daemon-addr", sock]
     cmd += ["status", "--json"]
-    p = run(cmd, ns=ns)
+    p = run(cmd, ns=ns, timeout=8)
     if p.returncode != 0 or not p.stdout.strip():
         return None
     try:
@@ -886,7 +900,7 @@ def netbird_layout(cfg: dict) -> dict:
     """Mapeia interface -> rede real: {'wt0': 'pessoal'|'h2o', 'nbh2o0': ...}."""
     layout = {"wt0": _netbird_network(netbird_json())}
     ns = cfg["netns"].get("name", "nbh2o")
-    if ns in out(["ip", "netns", "list"]).split():
+    if ns in out(["ip", "netns", "list"]).split() and netns_netbird_running():
         layout["nbh2o0"] = _netbird_network(
             netbird_json(ns=ns, sock="unix:///run/vpn-split/netbird-h2o.sock"))
     else:
@@ -910,7 +924,7 @@ def live_status(cfg: dict) -> dict:
     ns = cfg["netns"].get("name", "nbh2o")
     ns_exists = ns in out(["ip", "netns", "list"]).split()
     netns_nb = netbird_json(ns=ns, sock="unix:///run/vpn-split/netbird-h2o.sock") \
-        if ns_exists else None
+        if (ns_exists and netns_netbird_running()) else None
 
     def nb_entry(nb):
         e = {"connected": False, "self_ip": "", "fqdn": "", "peers": []}
@@ -1031,10 +1045,10 @@ def collect_status(cfg: dict) -> dict:
     ns = cfg["netns"].get("name", "nbh2o")
     ns_exists = ns in out(["ip", "netns", "list"]).split()
     ns_status = ""
-    if ns_exists:
+    if ns_exists and netns_netbird_running():
         st = out(["ip", "netns", "exec", ns, "netbird",
                   "--daemon-addr", "unix:///run/vpn-split/netbird-h2o.sock",
-                  "status"]).strip().splitlines()
+                  "status"], timeout=8).strip().splitlines()
         ns_status = next((l.strip() for l in st if l.strip()), "")
 
     mull = out(["mullvad", "status"]).strip()
@@ -1373,7 +1387,7 @@ def netns_login(cfg: dict) -> int:
 def netbird_peer_ips(ns: str) -> list[str]:
     """IPs dos peers do NetBird dentro do ns (para rotas /32 no host)."""
     sock = "unix:///run/vpn-split/netbird-h2o.sock"
-    p = run(["netbird", "--daemon-addr", sock, "status", "--json"], ns=ns)
+    p = run(["netbird", "--daemon-addr", sock, "status", "--json"], ns=ns, timeout=8)
     if p.returncode != 0 or not p.stdout.strip():
         return []
     try:
