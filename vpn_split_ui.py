@@ -512,7 +512,7 @@ HTML = r"""<!doctype html>
     function render(d) {
       $('wifi').textContent =
         `${d.wifi.iface} · gw ${d.wifi.gateway || '-'} · DNS ${d.wifi.dns.join(', ') || '-'}`;
-      $('profile').textContent = `Perfil ${d.profile.name} · SSID '${d.profile.ssid}'`;
+      $('profile').textContent = `Perfil ${d.profile.name} · rede '${d.profile.ssid}'`;
       $('fb').checked = !!d.fallback;
 
       $('banner').innerHTML = (d.netns.status || '').includes('NeedsLogin')

@@ -1114,7 +1114,7 @@ def status(cfg: dict, as_json: bool = False) -> int:
     print(f"Wi-Fi          : {w['iface']}  gw={w['gateway'] or '-'}  "
           f"dns={','.join(w['dns']) or '-'}")
     p = data["profile"]
-    print(f"Perfil         : {p['name']} (SSID '{p['ssid']}') — "
+    print(f"Perfil         : {p['name']} (rede '{p['ssid']}') — "
           f"Mullvad {'on' if p['mullvad'] else 'off'}, "
           f"NetBird {'on' if p['netbird'] else 'off'}, "
           f"H2O {'on' if p['netbird_h2o'] else 'off'}")
@@ -1475,24 +1475,59 @@ def normalize_ssid(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
-def current_ssid() -> str:
-    """SSID da rede Wi-Fi ativa (via NetworkManager)."""
-    for _ in range(2):
-        for line in out(["nmcli", "-t", "-f", "active,ssid", "dev", "wifi"]).splitlines():
-            if line.startswith("yes:"):
-                ssid = line.split(":", 1)[1].strip()
-                if ssid:
-                    return ssid
-        time.sleep(0.3)
-    return out(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", "wlo1"]).strip()
+def current_network() -> dict:
+    """Identifica a rede ativa (Wi-Fi ou cabeada): iface, ssid, conn, subnet, gateway."""
+    dr = default_route()
+    iface = (dr or {}).get("dev")
+    info = {"iface": iface or "", "type": "", "ssid": "", "conn": "",
+            "subnet": "", "gateway": (dr or {}).get("gateway") or ""}
+    if not iface:
+        return info
+    is_wifi = Path(f"/sys/class/net/{iface}/wireless").exists()
+    info["type"] = "wifi" if is_wifi else "ethernet"
+    subs = iface_subnets(iface)
+    info["subnet"] = subs[0] if subs else ""
+    info["conn"] = out(["nmcli", "-g", "GENERAL.CONNECTION",
+                        "device", "show", iface]).strip()
+    if is_wifi:
+        for _ in range(2):
+            for line in out(["nmcli", "-t", "-f", "active,ssid",
+                             "dev", "wifi"]).splitlines():
+                if line.startswith("yes:"):
+                    ssid = line.split(":", 1)[1].strip()
+                    if ssid:
+                        info["ssid"] = ssid
+                        return info
+            time.sleep(0.3)
+    return info
+
+
+def _same_net(a: str, b: str) -> bool:
+    import ipaddress
+    try:
+        return (ipaddress.ip_network(a, strict=False)
+                == ipaddress.ip_network(b, strict=False))
+    except Exception:
+        return False
 
 
 def active_profile(cfg: dict) -> tuple[str, str, dict]:
-    ssid = current_ssid()
+    """Escolhe o perfil pela rede atual: SSID da Wi-Fi, sub-rede ou conexão NM."""
+    net = current_network()
     profs = cfg.get("profiles", {})
-    trusted = {normalize_ssid(s) for s in profs.get("trusted_ssids", [])}
-    name = "trusted" if normalize_ssid(ssid) in trusted else "default"
-    return name, ssid, profs.get(name, {})
+    trusted = False
+    if net["ssid"]:
+        tssids = {normalize_ssid(s) for s in profs.get("trusted_ssids", [])}
+        trusted = normalize_ssid(net["ssid"]) in tssids
+    if not trusted and net["subnet"]:
+        trusted = any(_same_net(net["subnet"], c)
+                      for c in profs.get("trusted_subnets", []))
+    if not trusted and net["conn"]:
+        tconns = {normalize_ssid(s) for s in profs.get("trusted_connections", [])}
+        trusted = normalize_ssid(net["conn"]) in tconns
+    name = "trusted" if trusted else "default"
+    label = net["ssid"] or net["conn"] or net["subnet"] or ""
+    return name, label, profs.get(name, {})
 
 
 def apply_profile(cfg: dict, *, force: bool = False) -> tuple[str, bool]:
@@ -1503,7 +1538,7 @@ def apply_profile(cfg: dict, *, force: bool = False) -> tuple[str, bool]:
     if not force and prev.get("name") == name and prev.get("ssid") == ssid:
         return name, False
 
-    log(f"perfil '{name}' para SSID '{ssid}'")
+    log(f"perfil '{name}' para rede '{ssid}'")
     registry = load_vpn_registry(cfg)
     user = desktop_user(cfg)
 
@@ -1651,7 +1686,7 @@ def main() -> int:
         return ctl(cfg, args.value, args.value2 == "on")
     if args.action == "profile":
         name, ssid, prof = active_profile(cfg)
-        print(f"SSID atual     : '{ssid}'")
+        print(f"Rede atual     : '{ssid}'")
         print(f"Perfil ativo   : {name}")
         print(f"  mullvad      : {'ligada' if prof.get('mullvad') else 'desligada'}")
         print(f"  netbird      : {'ligada' if prof.get('netbird', True) else 'desligada'}")

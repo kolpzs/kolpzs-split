@@ -137,6 +137,9 @@ requires = ["vpn-split-netns", "vpn-split-nbh2o-dns"]
 # --------------------------------------------------------------------------- #
 [profiles]
 trusted_ssids = ["Minha Casa", "Escritorio"]
+# redes de confiança que não são Wi-Fi: sub-rede (CIDR) ou nome da conexão NM
+trusted_subnets = ["192.168.1.0/24"]
+trusted_connections = []
 
 [profiles.trusted]
 vpn  = ["netbird-pessoal", "netbird-h2o"]
