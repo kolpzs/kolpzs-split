@@ -1375,14 +1375,57 @@ def netns_status(cfg: dict) -> int:
     return 0
 
 
+def _open_browser(url: str, user: str) -> None:
+    """Abre a URL no navegador do usuário do desktop (best-effort)."""
+    import pwd
+    try:
+        uid = pwd.getpwnam(user).pw_uid
+    except KeyError:
+        uid = 1000
+    env = [
+        f"DISPLAY={os.environ.get('DISPLAY', ':0')}",
+        f"XDG_RUNTIME_DIR=/run/user/{uid}",
+        f"HOME={desktop_home(user)}",
+        f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus",
+    ]
+    run(["runuser", "-u", user, "--", "env", *env, "xdg-open", url], timeout=10)
+
+
 def netns_login(cfg: dict) -> int:
     prof = cfg["netns"].get("profile", "H2O")
     sock = "unix:///run/vpn-split/netbird-h2o.sock"
+    user = desktop_user(cfg) or "kolpzs"
     log(f"abrindo fluxo de login SSO do NetBird do netns ({prof}) — conclua no navegador...")
+    log("NÃO use Ctrl+C; aguarde concluir o login no navegador")
     # O CLI roda no HOST (não no netns): o callback OAuth é em localhost:53000,
     # e o navegador acessa o loopback do host. O CLI fala com o daemon do netns
     # pelo socket unix (visível no host).
-    return subprocess.call(["netbird", "--daemon-addr", sock, "up"])
+    proc = subprocess.Popen(
+        ["netbird", "--daemon-addr", sock, "up"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    opened = False
+    try:
+        for line in proc.stdout:  # type: ignore[union-attr]
+            print(line, end="", flush=True)
+            if not opened:
+                m = re.search(r"https?://\S+", line)
+                if m:
+                    opened = True
+                    url = m.group(0).strip()
+                    try:
+                        _open_browser(url, user)
+                        log("URL de login aberta no navegador do desktop")
+                    except Exception as exc:
+                        log(f"não consegui abrir o navegador ({exc}); copie a URL acima", "WARN")
+        return proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+        log("login cancelado (Ctrl+C). Rode de novo quando quiser.", "WARN")
+        return 130
 
 
 def netbird_peer_ips(ns: str) -> list[str]:
