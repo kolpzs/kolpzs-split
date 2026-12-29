@@ -22,6 +22,7 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -1395,11 +1396,23 @@ def netns_login(cfg: dict) -> int:
     prof = cfg["netns"].get("profile", "H2O")
     sock = "unix:///run/vpn-split/netbird-h2o.sock"
     user = desktop_user(cfg) or "kolpzs"
+    ns_ip = cfg["netns"].get("ns_ip", "10.200.0.2/30").split("/")[0]
     log(f"abrindo fluxo de login SSO do NetBird do netns ({prof}) — conclua no navegador...")
     log("NÃO use Ctrl+C; aguarde concluir o login no navegador")
-    # O CLI roda no HOST (não no netns): o callback OAuth é em localhost:53000,
-    # e o navegador acessa o loopback do host. O CLI fala com o daemon do netns
-    # pelo socket unix (visível no host).
+
+    # O daemon do netns escuta o callback OAuth em *:53000 (namespace do netns).
+    # O navegador chega em 127.0.0.1:53000 do host → encaminha para 10.200.0.2.
+    fwd = None
+    if shutil.which("socat"):
+        fwd = subprocess.Popen(
+            ["socat", "TCP-LISTEN:53000,bind=127.0.0.1,reuseaddr,fork",
+             f"TCP:{ns_ip}:53000"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.3)
+    else:
+        log("socat não encontrado; o callback em localhost:53000 pode falhar", "WARN")
+
+    # O CLI roda no HOST: ele fala com o daemon do netns pelo socket unix.
     proc = subprocess.Popen(
         ["netbird", "--daemon-addr", sock, "up"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -1426,6 +1439,13 @@ def netns_login(cfg: dict) -> int:
             proc.kill()
         log("login cancelado (Ctrl+C). Rode de novo quando quiser.", "WARN")
         return 130
+    finally:
+        if fwd:
+            fwd.terminate()
+            try:
+                fwd.wait(timeout=3)
+            except Exception:
+                fwd.kill()
 
 
 def netbird_peer_ips(ns: str) -> list[str]:
