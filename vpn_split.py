@@ -1376,12 +1376,13 @@ def netns_status(cfg: dict) -> int:
 
 
 def netns_login(cfg: dict) -> int:
-    name = cfg["netns"].get("name", "nbh2o")
     prof = cfg["netns"].get("profile", "H2O")
     sock = "unix:///run/vpn-split/netbird-h2o.sock"
     log(f"abrindo fluxo de login SSO do NetBird do netns ({prof}) — conclua no navegador...")
-    return subprocess.call(["ip", "netns", "exec", name, "netbird",
-                            "--daemon-addr", sock, "up"])
+    # O CLI roda no HOST (não no netns): o callback OAuth é em localhost:53000,
+    # e o navegador acessa o loopback do host. O CLI fala com o daemon do netns
+    # pelo socket unix (visível no host).
+    return subprocess.call(["netbird", "--daemon-addr", sock, "up"])
 
 
 def netbird_peer_ips(ns: str) -> list[str]:
